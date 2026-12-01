@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SmartScanView: View {
     @EnvironmentObject var state: AppState
+    @ObservedObject private var stats = SystemStats.shared
     @EnvironmentObject var ai: AISettings
     @ObservedObject var scanner: JunkScanner
     @Local private var expanded: Set<String> = []

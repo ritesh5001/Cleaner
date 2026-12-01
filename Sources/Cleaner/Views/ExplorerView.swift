@@ -3,6 +3,7 @@ import AppKit
 
 struct ExplorerView: View {
     @EnvironmentObject var state: AppState
+    @ObservedObject private var stats = SystemStats.shared
     @EnvironmentObject var ai: AISettings
     @ObservedObject var model: ExplorerModel
     @Local private var query: AIQuery?
@@ -138,12 +139,29 @@ struct ExplorerView: View {
 
     private var tree: some View {
         List(model.rows, selection: $model.selection) { row in
-            ExplorerRowView(row: row) { model.toggle(row.id) }
-                .tag(row.id)
-                .contextMenu { menu(for: row) }
-                .simultaneousGesture(TapGesture(count: 2).onEnded {
-                    if row.canExpand { model.focus(row.id) } else { NSWorkspace.shared.open(row.id) }
-                })
+            if row.isMore {
+                Button {
+                    if let p = row.moreParent { model.showMore(p) }
+                } label: {
+                    HStack(spacing: 6) {
+                        Color.clear.frame(width: CGFloat(row.depth) * 16 + 20, height: 1)
+                        Image(systemName: "ellipsis.circle").foregroundStyle(.secondary)
+                        Text("\(row.name) (\(Fmt.bytes(row.size ?? 0))) — click to show more")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .selectionDisabled()
+            } else {
+                ExplorerRowView(row: row) { model.toggle(row.id) }
+                    .tag(row.id)
+                    .contextMenu { menu(for: row) }
+                    .simultaneousGesture(TapGesture(count: 2).onEnded {
+                        if row.canExpand { model.focus(row.id) } else { NSWorkspace.shared.open(row.id) }
+                    })
+            }
         }
         .listStyle(.inset)
         .overlay {

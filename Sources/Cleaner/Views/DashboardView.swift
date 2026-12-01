@@ -2,6 +2,7 @@ import SwiftUI
 
 struct DashboardView: View {
     @EnvironmentObject var state: AppState
+    @ObservedObject private var stats = SystemStats.shared
     @EnvironmentObject var ai: AISettings
 
     var body: some View {

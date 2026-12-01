@@ -333,6 +333,10 @@ struct CleanerApp: App {
         }
         .commands {
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(after: .toolbar) {
+                Button("Reload Window") { MainWindowController.shared.reloadContent() }
+                    .keyboardShortcut("r", modifiers: [.command, .shift])
+            }
             CommandGroup(before: .windowList) {
                 Button("Storage Fusion Window") { MainWindowController.shared.show() }
                     .keyboardShortcut("0", modifiers: [.command])
@@ -365,6 +369,8 @@ struct CleanerApp: App {
 final class MainWindowController: NSObject, NSWindowDelegate {
     static let shared = MainWindowController()
     private var window: NSWindow?
+    /// When the window last stopped being visible (hidden, minimized, Stage Manager strip…).
+    private var hiddenSince: Date?
 
     func show() {
         let w = window ?? makeWindow()
@@ -373,17 +379,32 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         NSApp.activate()
     }
 
-    private func makeWindow() -> NSWindow {
+    /// Rebuilds the window's SwiftUI content from scratch. App data lives in shared models,
+    /// so nothing is lost — this is the cure if the window ever renders blank.
+    func reloadContent() {
+        guard let w = window else { return show() }
+        let frame = w.frame
+        w.contentViewController = makeHosting()
+        w.setFrame(frame, display: true)
+        SystemStats.shared.refresh(force: true)
+    }
+
+    private func makeHosting() -> NSViewController {
         let root = RootView()
             .environmentObject(AppState.shared)
             .environmentObject(AISettings.shared)
             .frame(minWidth: 1000, minHeight: 660)
         let hosting = NSHostingController(rootView: root)
-        hosting.sceneBridgingOptions = [.title, .toolbars]
-        let w = NSWindow(contentViewController: hosting)
+        hosting.sceneBridgingOptions = [.toolbars]
+        return hosting
+    }
+
+    private func makeWindow() -> NSWindow {
+        let w = NSWindow(contentViewController: makeHosting())
         w.title = "Storage Fusion"
         w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         w.toolbarStyle = .unified
+        w.titleVisibility = .hidden   // the toolbar already shows the title once
         w.isReleasedWhenClosed = false
         w.delegate = self
         w.setContentSize(NSSize(width: 1180, height: 760))
@@ -396,7 +417,20 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     /// Closing just hides the window; the app keeps running in the menu bar.
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         sender.orderOut(nil)
+        hiddenSince = Date()
         return false
+    }
+
+    /// Self-heal: if the window was out of sight for a while, give it fresh content when it returns.
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard let w = window else { return }
+        if w.occlusionState.contains(.visible) {
+            if let since = hiddenSince, Date().timeIntervalSince(since) > 5 * 60 { reloadContent() }
+            hiddenSince = nil
+            SystemStats.shared.refresh(force: true)
+        } else if hiddenSince == nil {
+            hiddenSince = Date()
+        }
     }
 }
 
@@ -407,7 +441,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if Bundle.main.url(forResource: "AppIcon", withExtension: "icns") == nil {
             NSApp.applicationIconImage = AppBrand.icon
         }
-        MainActor.assumeIsolated { MainWindowController.shared.show() }
+        MainActor.assumeIsolated {
+            MainWindowController.shared.show()
+            // Test hook: `open "Storage Fusion.app" --args --open-explorer <folder>`
+            let args = CommandLine.arguments
+            if let i = args.firstIndex(of: "--open-explorer"), i + 1 < args.count {
+                AppState.shared.selection = .explorer
+                AppState.shared.explorer.open(URL(fileURLWithPath: args[i + 1]))
+            }
+        }
     }
 
     /// Clicking the Dock icon brings the window back.

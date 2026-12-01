@@ -4,6 +4,7 @@ import AppKit
 struct SettingsView: View {
     @EnvironmentObject var ai: AISettings
     @EnvironmentObject var state: AppState
+    @ObservedObject private var stats = SystemStats.shared
     @AppStorage("deletePermanently") private var deletePermanently = false
     @Local private var exclusions: [String] = SafetyGuard.excludedPaths
 

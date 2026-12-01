@@ -108,6 +108,10 @@ struct ExplorerRow: Identifiable, Equatable {
     let isLoading: Bool
     let modified: Date?
     let childCount: Int?
+    /// "… N more items" summary row for very large folders (not a real file).
+    var moreCount = 0
+    var moreParent: URL? = nil
+    var isMore: Bool { moreCount > 0 }
 }
 
 struct StorageCategory: Identifiable {
@@ -168,16 +172,27 @@ final class ExplorerModel: ObservableObject {
         if let r = root { open(r.url) }
     }
 
-    private func makeNode(_ url: URL, parent: ExplorerNode?) -> ExplorerNode {
+    /// File facts read off the main thread.
+    struct NodeInfo: Sendable {
+        let url: URL, isDirectory: Bool, isPackage: Bool, modified: Date?, size: Int64?
+    }
+
+    nonisolated static func info(_ url: URL) -> NodeInfo {
         let v = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey,
                                                   .contentModificationDateKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey])
         let isDir = v?.isDirectory == true && v?.isSymbolicLink != true
-        let size: Int64? = isDir
-            ? SizeIndex.shared.cached(url.path)
-            : Int64(v?.totalFileAllocatedSize ?? v?.fileAllocatedSize ?? 0)
-        let n = ExplorerNode(url: url, isDirectory: isDir, isPackage: v?.isPackage == true,
-                             modified: v?.contentModificationDate, size: size, parent: parent)
-        nodes[url] = n
+        let size: Int64? = isDir ? SizeIndex.shared.cached(url.path) : Int64(v?.totalFileAllocatedSize ?? v?.fileAllocatedSize ?? 0)
+        return NodeInfo(url: url, isDirectory: isDir, isPackage: v?.isPackage == true, modified: v?.contentModificationDate, size: size)
+    }
+
+    private func makeNode(_ url: URL, parent: ExplorerNode?) -> ExplorerNode {
+        makeNode(Self.info(url), parent: parent)
+    }
+
+    private func makeNode(_ i: NodeInfo, parent: ExplorerNode?) -> ExplorerNode {
+        let n = ExplorerNode(url: i.url, isDirectory: i.isDirectory, isPackage: i.isPackage,
+                             modified: i.modified, size: i.size, parent: parent)
+        nodes[i.url] = n
         return n
     }
 
@@ -199,11 +214,35 @@ final class ExplorerModel: ObservableObject {
         rebuild()
     }
 
+    /// Rows shown per folder before a "… N more" row (folders can hold 100,000+ items).
+    private var showLimit: [URL: Int] = [:]
+    static let defaultLimit = 200
+
+    func showMore(_ parent: URL) {
+        showLimit[parent, default: Self.defaultLimit] += 500
+        rebuild()
+    }
+
     private func loadChildren(_ n: ExplorerNode) {
-        // Virtual mirrors and other volumes aren't storage on this disk — don't list them.
-        var urls = Paths.children(of: n.url).filter { !FileSizer.isSkipped($0.path) }
-        if !showHidden { urls = urls.filter { !$0.lastPathComponent.hasPrefix(".") } }
-        n.children = urls.map { makeNode($0, parent: n) }
+        n.isLoading = true
+        n.children = []
+        let folder = n.url, hidden = showHidden
+        // List off the main thread: a folder with 180,000 entries froze the window.
+        Task {
+            let infos = await Task.detached(priority: .userInitiated) { () -> [NodeInfo] in
+                var urls = Paths.children(of: folder).filter { !FileSizer.isSkipped($0.path) }
+                if !hidden { urls = urls.filter { !$0.lastPathComponent.hasPrefix(".") } }
+                return urls.map(ExplorerModel.info)
+            }.value
+            guard nodes[folder] === n else { return }
+            n.children = infos.map { makeNode($0, parent: n) }
+            n.isLoading = false
+            finishLoading(n)
+            rebuild()
+        }
+    }
+
+    private func finishLoading(_ n: ExplorerNode) {
         sortChildren(n)
         let dirs = n.children!.filter { $0.isDirectory && $0.size == nil }.map(\.url)
         updateParentTotal(n)
@@ -262,7 +301,7 @@ final class ExplorerModel: ObservableObject {
         guard !pendingRebuild else { return }
         pendingRebuild = true
         Task {
-            try? await Task.sleep(for: .milliseconds(250))
+            try? await Task.sleep(for: .milliseconds(500))
             pendingRebuild = false
             sortChildren(n)
             updateParentTotal(n)
@@ -285,7 +324,16 @@ final class ExplorerModel: ObservableObject {
                     modified: n.modified, childCount: n.children?.count))
             }
             if n.isExpanded, let kids = n.children {
-                for k in kids { add(k, depth: depth + 1) }
+                let limit = q.isEmpty ? (showLimit[n.url] ?? Self.defaultLimit) : Int.max
+                for k in kids.prefix(limit) where out.count < 20_000 { add(k, depth: depth + 1) }
+                if kids.count > limit {
+                    let rest = kids.dropFirst(limit)
+                    let restSize = rest.reduce(Int64(0)) { $0 + ($1.size ?? 0) }
+                    out.append(ExplorerRow(
+                        id: n.url.appendingPathComponent("\u{2026}more-\(limit)"), name: "\(rest.count.formatted()) more items",
+                        depth: depth + 1, size: restSize, fraction: 0, canExpand: false, isExpanded: false,
+                        isLoading: false, modified: nil, childCount: nil, moreCount: rest.count, moreParent: n.url))
+                }
             }
         }
         add(root, depth: 0)

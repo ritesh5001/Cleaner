@@ -3,6 +3,7 @@ import AppKit
 
 struct MenuBarView: View {
     @EnvironmentObject var state: AppState
+    @ObservedObject private var stats = SystemStats.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {

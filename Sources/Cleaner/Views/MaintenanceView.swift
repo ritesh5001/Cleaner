@@ -2,6 +2,7 @@ import SwiftUI
 
 struct MaintenanceView: View {
     @EnvironmentObject var state: AppState
+    @ObservedObject private var stats = SystemStats.shared
     @EnvironmentObject var ai: AISettings
     @ObservedObject var model: MaintenanceModel
     @Local private var query: AIQuery?

@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
     case dashboard, smartScan, explorer, appStorage, largeFiles, duplicates, organizer, uninstaller, maintenance, agent, assistant, settings
@@ -45,9 +46,14 @@ final class AppState: ObservableObject {
     static let shared = AppState()
 
     @Published var selection: SidebarItem? = .dashboard
-    @Published private(set) var disk = DiskInfo.current()
-    @Published private(set) var memory = MemoryInfo.current()
-    @Published private(set) var hasFullDiskAccess = FullDiskAccess.isGranted
+
+    // Live stats live in SystemStats so their periodic updates only refresh the screens that
+    // show them — not the whole window. (Rebuilding the whole window every 4 s for hours
+    // eventually left it blank.)
+    let stats = SystemStats.shared
+    var disk: DiskInfo { stats.disk }
+    var memory: MemoryInfo { stats.memory }
+    var hasFullDiskAccess: Bool { stats.hasFullDiskAccess }
 
     let junk = JunkScanner()
     let largeFiles = LargeFileFinder()
@@ -60,18 +66,44 @@ final class AppState: ObservableObject {
     let assistant = AssistantModel()
     let agent = AgentModel()
 
-    private var timer: Timer?
-
     init() {
-        timer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refreshStats() }
-        }
         maintenance.loadSnapshots()
     }
 
-    func refreshStats() {
-        disk = .current()
-        memory = .current()
-        hasFullDiskAccess = FullDiskAccess.isGranted
+    func refreshStats() { stats.refresh(force: true) }
+}
+
+/// Disk / memory / permission stats, refreshed every few seconds — but only while one of the
+/// app's windows is actually visible, and only published when the numbers really change.
+@MainActor
+final class SystemStats: ObservableObject {
+    static let shared = SystemStats()
+
+    @Published private(set) var disk = DiskInfo.current()
+    @Published private(set) var memory = MemoryInfo.current()
+    @Published private(set) var hasFullDiskAccess = FullDiskAccess.isGranted
+
+    private var timer: Timer?
+
+    private init() {
+        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in
+            Task { @MainActor in SystemStats.shared.refresh(force: false) }
+        }
+        timer?.tolerance = 1
+    }
+
+    func refresh(force: Bool) {
+        // Skip work while nothing is on screen (hidden, minimized, in the Stage Manager strip).
+        if !force, !NSApp.windows.contains(where: { $0.isVisible && $0.occlusionState.contains(.visible) }) { return }
+        let d = DiskInfo.current()
+        if abs(d.free - disk.free) > 50_000_000 || abs(d.availableIncludingPurgeable - disk.availableIncludingPurgeable) > 50_000_000 || d.total != disk.total {
+            disk = d
+        }
+        let m = MemoryInfo.current()
+        if abs(m.used - memory.used) > 50_000_000 || abs(m.swapUsed - memory.swapUsed) > 50_000_000 || m.pressureLevel != memory.pressureLevel {
+            memory = m
+        }
+        let fda = FullDiskAccess.isGranted
+        if fda != hasFullDiskAccess { hasFullDiskAccess = fda }
     }
 }
